@@ -22,7 +22,6 @@ import ChartHero from '@/components/ChartHero.vue';
 import PhiGroup from '@/components/PhiGroup.vue';
 import PhiSection from '@/components/PhiSection.vue';
 import { toast, toastError } from '@/common';
-import { DEFAULT_RENDER_CONFIG } from '@/model';
 import type { ChartInfo } from '@/model';
 import { finishPageLoad } from '@/pageLoad';
 
@@ -33,12 +32,14 @@ const router = useRouter();
  * 三个排版量：含义与 DPR「定轨谱面」的三个同名参数一致（`fixed_lane_line_y` /
  * `fixed_lane_gap` / `fixed_lane_speed`），取一组常用的定轨排布当默认值。
  */
-const options = useStorage('MalodyImportView.Options', {
+const OPTION_DEFAULTS = {
   lineY: 0.12,
   gap: 0.18,
   speed: 2.7,
   width: 1,
-});
+};
+
+const options = useStorage('MalodyImportView.Options', { ...OPTION_DEFAULTS });
 
 /** 包内的一张谱面（字段与 `src-tauri/src/dpe/malody.rs` 的 `Entry` 一一对应） */
 interface MalodyEntry {
@@ -228,7 +229,7 @@ function openOutput(row: ToolOutput) {
 async function previewOutput(row: ToolOutput) {
   previewingPath.value = row.path;
   try {
-    await invoke('dpe_preview', { path: row.path, config: DEFAULT_RENDER_CONFIG });
+    await invoke('dpe_preview', { path: row.path });
   } catch (error) {
     toastError(error);
   } finally {
@@ -335,7 +336,7 @@ onUnmounted(() => {
         <PhiGroup id="grp-md-config" :title="t('md-config')">
           <PhiSection id="sec-md-layout" :title="t('md-layout')">
             <div class="cfg-grid">
-              <CfgField :label="t('md-line-y')" :tip="t('md-line-y-tip')">
+              <CfgField :label="t('md-line-y')" :tip="t('md-line-y-tip')" :default="OPTION_DEFAULTS.lineY">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -346,7 +347,7 @@ onUnmounted(() => {
                   v-model.number="options.lineY"
                 ></v-text-field>
               </CfgField>
-              <CfgField v-if="isLane" :label="t('md-gap')" :tip="t('md-gap-tip')">
+              <CfgField v-if="isLane" :label="t('md-gap')" :tip="t('md-gap-tip')" :default="OPTION_DEFAULTS.gap">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -357,7 +358,7 @@ onUnmounted(() => {
                   v-model.number="options.gap"
                 ></v-text-field>
               </CfgField>
-              <CfgField v-if="isSlide && convertible" :label="t('md-width')" :tip="t('md-width-tip')">
+              <CfgField v-if="isSlide && convertible" :label="t('md-width')" :tip="t('md-width-tip')" :default="OPTION_DEFAULTS.width">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -368,7 +369,7 @@ onUnmounted(() => {
                   v-model.number="options.width"
                 ></v-text-field>
               </CfgField>
-              <CfgField :label="t('md-speed')" :tip="t('md-speed-tip')">
+              <CfgField :label="t('md-speed')" :tip="t('md-speed-tip')" :default="OPTION_DEFAULTS.speed">
                 <v-text-field
                   density="compact"
                   hide-details="auto"

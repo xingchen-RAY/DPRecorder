@@ -207,9 +207,16 @@ function measurePresetDialogWidth() {
   const base = content?.clientWidth || window.innerWidth;
   presetDialogWidth.value = Math.max(480, base);
 }
-const disSelectStartRender = useStorage<boolean>(storageKey('BatchView.disSelectStartRender'), true);
-const removeStartRender = useStorage<boolean>(storageKey('BatchView.removeStartRender'), false);
-const removeAfterRender = useStorage<boolean>(storageKey('BatchView.removeAfterRender'), false);
+/** 批量渲染三条处理选项的出厂值（同时喂 useStorage 与悬停提示里的默认值格） */
+const BATCH_DEFAULTS = {
+  disSelectStartRender: true,
+  removeStartRender: false,
+  removeAfterRender: false,
+};
+
+const disSelectStartRender = useStorage<boolean>(storageKey('BatchView.disSelectStartRender'), BATCH_DEFAULTS.disSelectStartRender);
+const removeStartRender = useStorage<boolean>(storageKey('BatchView.removeStartRender'), BATCH_DEFAULTS.removeStartRender);
+const removeAfterRender = useStorage<boolean>(storageKey('BatchView.removeAfterRender'), BATCH_DEFAULTS.removeAfterRender);
 
 async function loadCharts(files: string[]) {
   loadingParsingChart.value = true;
@@ -224,6 +231,7 @@ async function loadCharts(files: string[]) {
         id: nextChartId(),
         path: path,
         isSelect: true,
+        selectSeq: nextSelectSeq(),
         taskId: null,
         output: '',
         status: { type: 'null' },
@@ -343,7 +351,7 @@ async function postRender(chart: RenderChart) {
     toastError(e);
     return false;
   }
-  if (disSelectStartRender.value) chart.isSelect = false;
+  if (disSelectStartRender.value) markUnselect(chart);
   return true;
 }
 
@@ -476,14 +484,35 @@ async function checkInfo(chart: RenderChart) {
 
 function selectAll() {
   filteredCharts.value.forEach(chart => {
-    chart.isSelect = true
+    markSelect(chart)
   })
 }
 
 function selectInvert() {
   filteredCharts.value.forEach(chart => {
-    chart.isSelect = !chart.isSelect
+    toggleSelect(chart)
   })
+}
+
+/** 下一个勾选序号：比列表里现有的最大序号再大 1，重开程序后接着往后数，不会和旧序号撞上。 */
+function nextSelectSeq() {
+  return charts.value.reduce((max, chart) => Math.max(max, chart.selectSeq ?? 0), 0) + 1;
+}
+
+/** 勾上并记下顺序：谱面融合要拿最后勾的那张当基谱（音乐、曲绘、曲名）。 */
+function markSelect(chart: RenderChart) {
+  chart.isSelect = true;
+  chart.selectSeq = nextSelectSeq();
+}
+
+function markUnselect(chart: RenderChart) {
+  chart.isSelect = false;
+  chart.selectSeq = undefined;
+}
+
+function toggleSelect(chart: RenderChart) {
+  if (chart.isSelect) markUnselect(chart);
+  else markSelect(chart);
 }
 
 const configView = ref<typeof ConfigView>();
@@ -675,7 +704,7 @@ onUnmounted(() => {
             class="batch-item__check"
             :class="{ 'batch-item__check--on': item.isSelect, 'batch-item__check--pinned': expandAll }"
             @mousedown.prevent
-            @click.stop="item.isSelect = !item.isSelect"
+            @click.stop="toggleSelect(item)"
           >
             <v-checkbox-btn :model-value="item.isSelect" density="compact" :ripple="false"></v-checkbox-btn>
           </span>
@@ -691,7 +720,7 @@ onUnmounted(() => {
                 class="batch-item__check batch-item__check--inline"
                 :class="{ 'batch-item__check--on': item.isSelect }"
                 @mousedown.prevent
-                @click.stop="item.isSelect = !item.isSelect"
+                @click.stop="toggleSelect(item)"
               >
                 <v-checkbox-btn :model-value="item.isSelect" density="compact" :ripple="false"></v-checkbox-btn>
               </span>
@@ -819,9 +848,9 @@ onUnmounted(() => {
 
         <v-spacer />
 
-        <CfgSwitch small :label="t('dis-select-start-render')" v-model="disSelectStartRender" />
-        <CfgSwitch small :label="t('remove-start-render')" v-model="removeStartRender" />
-        <CfgSwitch small :label="t('remove-after-render')" v-model="removeAfterRender" />
+        <CfgSwitch small :label="t('dis-select-start-render')" :tip="t('dis-select-start-render-tip')" v-model="disSelectStartRender" :default="BATCH_DEFAULTS.disSelectStartRender" />
+        <CfgSwitch small :label="t('remove-start-render')" :tip="t('remove-start-render-tip')" v-model="removeStartRender" :default="BATCH_DEFAULTS.removeStartRender" />
+        <CfgSwitch small :label="t('remove-after-render')" :tip="t('remove-after-render-tip')" v-model="removeAfterRender" :default="BATCH_DEFAULTS.removeAfterRender" />
       </div>
 
       <div class="batch-view__bar batch-view__bar--foot">

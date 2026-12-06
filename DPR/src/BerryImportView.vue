@@ -26,7 +26,6 @@ import ChartHero from '@/components/ChartHero.vue';
 import PhiGroup from '@/components/PhiGroup.vue';
 import PhiSection from '@/components/PhiSection.vue';
 import { toast, toastError } from '@/common';
-import { DEFAULT_RENDER_CONFIG } from '@/model';
 import type { ChartInfo } from '@/model';
 import { finishPageLoad } from '@/pageLoad';
 
@@ -37,13 +36,15 @@ const router = useRouter();
  * 五个量：前三个与 DPR「定轨谱面」的同名参数同义（`fixed_lane_line_y` / `fixed_lane_speed`），
  * 难度定数是谱面里没有的，延迟用来对齐音画。
  */
-const options = useStorage('BerryImportView.Options', {
+const OPTION_DEFAULTS = {
   lineY: 0.12,
   speed: 2.7,
   width: 1,
   level: 0,
   delay: 0,
-});
+};
+
+const options = useStorage('BerryImportView.Options', { ...OPTION_DEFAULTS });
 
 /** 包内的一张谱面（字段与 `src-tauri/src/dpe/berry.rs` 的 `Entry` 一一对应） */
 interface BerryEntry {
@@ -210,7 +211,7 @@ function openOutput(row: ToolOutput) {
 async function previewOutput(row: ToolOutput) {
   previewingPath.value = row.path;
   try {
-    await invoke('dpe_preview', { path: row.path, config: DEFAULT_RENDER_CONFIG });
+    await invoke('dpe_preview', { path: row.path });
   } catch (error) {
     toastError(error);
   } finally {
@@ -315,7 +316,7 @@ onUnmounted(() => {
         <PhiGroup id="grp-bm-config" :title="t('bm-config')">
           <PhiSection id="sec-bm-layout" :title="t('bm-layout')">
             <div class="cfg-grid">
-              <CfgField :label="t('bm-line-y')" :tip="t('bm-line-y-tip')">
+              <CfgField :label="t('bm-line-y')" :tip="t('bm-line-y-tip')" :default="OPTION_DEFAULTS.lineY">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -326,7 +327,7 @@ onUnmounted(() => {
                   v-model.number="options.lineY"
                 ></v-text-field>
               </CfgField>
-              <CfgField :label="t('bm-width')" :tip="t('bm-width-tip')">
+              <CfgField :label="t('bm-width')" :tip="t('bm-width-tip')" :default="OPTION_DEFAULTS.width">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -337,7 +338,7 @@ onUnmounted(() => {
                   v-model.number="options.width"
                 ></v-text-field>
               </CfgField>
-              <CfgField :label="t('bm-speed')" :tip="t('bm-speed-tip')">
+              <CfgField :label="t('bm-speed')" :tip="t('bm-speed-tip')" :default="OPTION_DEFAULTS.speed">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -348,7 +349,7 @@ onUnmounted(() => {
                   v-model.number="options.speed"
                 ></v-text-field>
               </CfgField>
-              <CfgField :label="t('bm-level')" :tip="t('bm-level-tip')">
+              <CfgField :label="t('bm-level')" :tip="t('bm-level-tip')" :default="OPTION_DEFAULTS.level">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -359,7 +360,7 @@ onUnmounted(() => {
                   v-model.number="options.level"
                 ></v-text-field>
               </CfgField>
-              <CfgField :label="t('bm-delay')" :tip="t('bm-delay-tip')">
+              <CfgField :label="t('bm-delay')" :tip="t('bm-delay-tip')" :default="OPTION_DEFAULTS.delay">
                 <v-text-field
                   density="compact"
                   hide-details="auto"

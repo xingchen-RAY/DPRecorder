@@ -19,7 +19,6 @@ import ChartHero from '@/components/ChartHero.vue';
 import PhiGroup from '@/components/PhiGroup.vue';
 import PhiSection from '@/components/PhiSection.vue';
 import { toast, toastError } from '@/common';
-import { DEFAULT_RENDER_CONFIG } from '@/model';
 import type { ChartInfo } from '@/model';
 import { finishPageLoad } from '@/pageLoad';
 
@@ -223,7 +222,7 @@ function openOutput(row: ToolOutput) {
 async function previewOutput(row: ToolOutput) {
   previewingPath.value = row.path;
   try {
-    await invoke('dpe_preview', { path: row.path, config: DEFAULT_RENDER_CONFIG });
+    await invoke('dpe_preview', { path: row.path });
   } catch (error) {
     toastError(error);
   } finally {
@@ -319,7 +318,7 @@ onUnmounted(() => {
         <PhiGroup id="grp-sc-config" :title="t('sc-config')">
           <PhiSection id="sec-sc-config" :title="t('sc-params')">
             <div class="cfg-grid">
-              <CfgField :label="t('sc-total')" :tip="t('sc-total-tip')">
+              <CfgField :label="t('sc-total')" :tip="t('sc-total-tip')" :default="1000000">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -329,7 +328,7 @@ onUnmounted(() => {
                   v-model.number="totalScore"
                 ></v-text-field>
               </CfgField>
-              <CfgField :label="t('sc-target')" :tip="t('sc-target-tip')">
+              <CfgField :label="t('sc-target')" :tip="t('sc-target-tip')" :default="900000">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
@@ -340,7 +339,7 @@ onUnmounted(() => {
                   v-model.number="targetScore"
                 ></v-text-field>
               </CfgField>
-              <CfgField :label="t('sc-limit')" :tip="t('sc-limit-tip')">
+              <CfgField :label="t('sc-limit')" :tip="t('sc-limit-tip')" :default="8">
                 <v-text-field
                   density="compact"
                   hide-details="auto"
