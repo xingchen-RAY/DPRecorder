@@ -14,7 +14,8 @@ import router from './router';
 import { syncChartAnimationDefaults } from './model';
 
 import { createVuetify } from 'vuetify';
-import * as components from 'vuetify/components';
+// 组件由 `vite-plugin-vuetify` 的按需引入在编译模板时逐个 import（见 `vite.config.ts`），
+// 这里只保留指令的全量注册（体积很小，且模板里的 `v-ripple` 等是运行时解析的）。
 import * as directives from 'vuetify/directives';
 import { aliases, mdi } from 'vuetify/iconsets/mdi';
 
@@ -38,6 +39,7 @@ import noisePlayerzhCN from './locales/zh-CN/noise-player.json';
 import malodyzhCN from './locales/zh-CN/malody.json';
 import berryzhCN from './locales/zh-CN/berry.json';
 import pjskzhCN from './locales/zh-CN/pjsk.json';
+import rizlinezhCN from './locales/zh-CN/rizline.json';
 import debuggerzhCN from './locales/zh-CN/debugger.json';
 import scorezhCN from './locales/zh-CN/score.json';
 
@@ -61,6 +63,7 @@ const i18n = createI18n({
       ...malodyzhCN,
       ...berryzhCN,
       ...pjskzhCN,
+      ...rizlinezhCN,
       ...debuggerzhCN,
       ...scorezhCN,
     },
@@ -80,7 +83,6 @@ applyPhiTheme();
 moment.locale('zh-cn');
 
 const vuetify = createVuetify({
-  components,
   directives,
   defaults: {
     VCombobox: {
