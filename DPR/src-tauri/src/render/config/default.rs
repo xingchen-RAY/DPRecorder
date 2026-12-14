@@ -63,7 +63,7 @@ impl Default for RenderConfig {
             stutter_speed_freeze: 0.8,
             reverse: false,
             player_name: "DaogeMM".to_string(),
-            player_rks: 17.0,
+            player_rks: Some(17.0),
             sample_count: 8,
             res_pack_path: None,
             speed: 1.0,
@@ -139,6 +139,10 @@ impl Default for RenderConfig {
             render_ui_combo: true,
             render_ui_bar: true,
             render_ui_milthm: false,
+            milthm_hit_fx_scale: base.milthm_hit_fx_scale,
+            milthm_hit_fx_range: base.milthm_hit_fx_range,
+            milthm_hold_fx_interval: base.milthm_hold_fx_interval,
+            milthm_scatter_size: base.milthm_scatter_size,
             flip_chart: false,
             flip_ui: false,
             mirror_angle: 0.,
@@ -406,6 +410,8 @@ impl Default for RenderConfig {
             pure_config_chart_noise_delay: 0.,
             // 定轨谱面：默认关闭（与前端 DEFAULT_RENDER_CONFIG、config.toml 一致）
             fixed_lane_chart: false,
+            // Rizline「Phi 样式」：默认关闭（原生画面）—— 与前端 DEFAULT_RENDER_CONFIG 一致
+            rizline_phi_style: false,
             fixed_lane_gap: 0.14,
             fixed_lane_speed: 2.8,
             fixed_lane_line_y: 0.1,

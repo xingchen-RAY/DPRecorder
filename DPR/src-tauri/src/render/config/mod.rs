@@ -165,7 +165,8 @@ pub struct RenderConfig {
     pub reverse: bool,
     pub player_avatar: Option<String>,
     pub player_name: String,
-    pub player_rks: f32,
+    /// 结算界面画在玩家名下面的 RKS；`None`（界面留空）= 不显示那一行。
+    pub player_rks: Option<f32>,
     pub sample_count: u32,
     pub fxaa: bool,
     pub res_pack_path: Option<String>,
@@ -233,8 +234,16 @@ pub struct RenderConfig {
     pub render_ui_score: bool,
     pub render_ui_combo: bool,
     pub render_ui_bar: bool,
-    /// Milthm 界面：只替换游玩界面的 HUD（分数 / 连击 / 曲名 / 难度 / 准确率 / 暂停键 / 顶部细条）。
+    /// Milthm 界面：游玩界面换成 Milthm 的外观（HUD、圆形按键、判定线柔光、背景压暗、噪声命中特效）。
     pub render_ui_milthm: bool,
+    /// Milthm 界面的打击特效大小倍率：命中圈直径与散射细条粗细一起乘，1 = 参考工程原大小。
+    pub milthm_hit_fx_scale: f32,
+    /// Milthm 界面的粒子散射范围倍率：细条飞出的距离与下沉量一起乘，1 = 参考工程原距离。
+    pub milthm_hit_fx_range: f32,
+    /// Milthm 界面的长条特效间隔（秒）：按住期间每隔这么久放一次散射粒子，参考工程是 0.01。
+    pub milthm_hold_fx_interval: f32,
+    /// Milthm 界面的散射粒子大小倍率：在「打击特效大小」之外再乘一次细条粗细，只影响细条。
+    pub milthm_scatter_size: f32,
     /// 颠倒界面 · 谱面：谱面相对屏幕的水平中线镜像（判定线、按键、噪域、打击特效一起）
     pub flip_chart: bool,
     /// 颠倒界面 · 界面：分数 / 连击 / 曲名 / 难度等界面元素原地转 180°（位置不变）
@@ -556,10 +565,11 @@ pub struct RenderConfig {
     pub block_area_force_time: f32,
     /// 「强制定位」：判定之后的**延后视窗**（秒，默认 0.3）——判定完洞再停留这么久才被噪域盖回
     pub block_area_force_delay: f32,
-    /// 「反向强制定位」：把强制定位的矩形本身当噪域画出来，其余地方不铺噪域（默认关闭）
+    /// 「反向强制定位」：把强制定位的矩形本身当噪域画出来（矩形内也挡住触摸），其余地方不铺
+    /// 噪域（默认关闭）
     pub block_area_force_invert: bool,
     /// 「保留原噪域」：强制定位不再忽略谱面自带的噪域，而是与整屏那块合成噪域叠着画
-    ///（原版噪域在上层）；只开启强制定位时才有意义（默认关闭）
+    ///（原版噪域在上层）；判定同样保留它。只开启强制定位时才有意义（默认关闭）
     pub block_area_force_keep_noise: bool,
     /// 「岩浆噪域」：把完整噪域的填充换成按屏幕平铺的 MC 贴图 —— 还没生效（appear..enable）
     /// 印 netherrock，生效中与生效结束后印 lava（16 帧、每帧 160ms 循环）。
@@ -717,19 +727,24 @@ pub struct RenderConfig {
     pub pure_config_chart_side_x: f32,
     /// 「纯配置谱面」竖直判定的角度阈值：与水平方向相差多少度以内仍算横向按键，默认 45
     pub pure_config_chart_angle: f32,
-    /// 「纯配置谱面 · 按键噪域」：判定时刻落在噪域里的按键，渲染时在它周围长出一块噪域矩形
+    /// 「纯配置谱面 · 按键噪域」：判定时刻落在噪域里的按键，渲染时在它周围长出一块噪域矩形，
+    /// 判定时这块矩形也当噪域（挡住触摸）
     pub pure_config_chart_noise: bool,
-    /// 「纯配置谱面 · 按键噪域」矩形高度：全高 = 该值 × 屏幕高度（默认 0.2 ⇒ 20% 屏高）
+    /// 「纯配置谱面 · 按键噪域」矩形高度：全高 = 该值 × 屏幕高度（默认 0.1 ⇒ 10% 屏高）
     pub pure_config_chart_noise_height: f32,
     /// 「纯配置谱面 · 按键噪域」矩形宽度：半宽 = 该值 × 屏幕高度 / 10（与判定范围同一套基准）
     pub pure_config_chart_noise_width: f32,
-    /// 「纯配置谱面 · 按键噪域」时间窗（秒）：判定时刻进入本值以内的按键才长矩形（默认 3）
+    /// 「纯配置谱面 · 按键噪域」时间窗（秒）：判定时刻进入本值以内的按键才长矩形（默认 0.13）
     pub pure_config_chart_noise_time: f32,
-    /// 「纯配置谱面 · 按键噪域」延后视窗（秒）：判定完成后矩形再停留这么久才消失（默认 0.3）
+    /// 「纯配置谱面 · 按键噪域」延后视窗（秒）：判定完成后矩形再停留这么久才消失（默认 0）
     pub pure_config_chart_noise_delay: f32,
     /// 「定轨谱面」：把所有判定线拍平成一条横向基准线，按键按判定时刻吸附到固定轨道
     /// （见 dps 的 `core::fixed_lane`）。与「纯配置谱面」互不影响，谱面文件不受影响，默认关闭。
     pub fixed_lane_chart: bool,
+    /// 「Rizline · Phi 样式」：Rizline 谱面的按键换成 Phigros 的 TAP / HOLD / DRAG 材质，
+    /// 界面也换成 DPS 自己的；判定线、轨道、演出与镜头缩放照谱面原样（见 dps 的 `rizline` 模块）。
+    /// 关闭时按键是 Rizline 的圆形材质、也不画 DPS 的 HUD。谱面文件不受影响，默认关闭。
+    pub rizline_phi_style: bool,
     /// 「定轨谱面」相邻轨道间隔：屏宽的几成，`0.14` 就是屏宽的 14%
     pub fixed_lane_gap: f32,
     /// 「定轨谱面」按键流速：越大落得越快
@@ -929,6 +944,17 @@ impl RenderConfig {
         }
         for key in Self::CONFIG_INFO_ONLY {
             map.remove(key);
+        }
+        // 引擎的 `player_avatar` 是 `String`，界面这边头像没选时是 `None`（序列化成 `null`），
+        // 直接交给引擎会报 `invalid type: null, expected a string` 整个预览起不来。
+        // 头像只给 DPR 的 `render::build_player` 用，引擎那份填空串即可。
+        if map.get("playerAvatar").is_some_and(serde_json::Value::is_null) {
+            map.insert("playerAvatar".to_string(), serde_json::Value::String(String::new()));
+        }
+        // 同理，引擎的 `player_rks` 是 `f32`（只给 DPSimulator 用，DPR 自己走 `BasicPlayer`），
+        // 界面上留空时是 `null`，直接交给引擎会报 `invalid type: null, expected f32`。
+        if map.get("playerRks").is_some_and(serde_json::Value::is_null) {
+            map.insert("playerRks".to_string(), serde_json::Value::from(0.0));
         }
         // 颜色在 `RenderConfig` 里序列化成 `#RRGGBB`，引擎要的是 `[r, g, b]`；直接取内存里的
         // 三分量，别绕十六进制（8 位量化会把默认值的小数改掉）

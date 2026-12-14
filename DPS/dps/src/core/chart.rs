@@ -34,6 +34,9 @@ const PROGRESS_BAR_COLOR: Color = Color::new(0.565, 0.565, 0.565, 1.0);
 pub struct Chart {
     pub offset: f64,
     pub lines: Vec<JudgeLine>,
+    /// Rizline 谱面的**原始数据**：只有 `chart.json` 谱面才有，画面由 [`crate::rizline`] 的
+    /// 原生管线画，`lines` 只管判定与进度条。
+    pub rizline: Option<crate::rizline::Chart>,
     pub bpm_list: RefCell<BpmList>,
     pub settings: ChartSettings,
     pub extra: ChartExtra,
@@ -116,6 +119,19 @@ impl ElementTransform {
     }
 }
 
+/// 本帧真正参与判定的噪域：渲染画什么，判定就挡什么。
+///
+/// 渲染侧的噪域开关不止「总开关」一个（见 [`Chart::render_block_area`]），判定单独按谱面自带的
+/// `block_areas` 算就会两头都错：画出来的合成噪域不挡，画不出来的原谱噪域反而挡。
+pub struct TouchNoise {
+    /// 谱面自带的 `block_areas` / `next_block_areas` 是否算噪域
+    pub chart_areas: bool,
+    /// 整屏算噪域，只有 `rects` 是能按的洞（强制定位）
+    pub fullscreen: bool,
+    /// `fullscreen` 时是洞，否则是噪域本体（反向强制定位、纯配置的按键噪域）
+    pub rects: Vec<[f32; 4]>,
+}
+
 impl Chart {
     pub fn new(
         offset: f64,
@@ -142,6 +158,7 @@ impl Chart {
         Self {
             offset,
             lines,
+            rizline: None,
             bpm_list: RefCell::new(bpm_list),
             settings,
             extra,
@@ -733,6 +750,138 @@ impl Chart {
         );
     }
 
+    /// 本帧的噪域口径：与 [`Self::render_block_area`] 的开关、提前返回条件一一对应。
+    ///
+    /// - 揭示模式不画噪域本体、只给谱面自带的方块描一圈轮廓，所以只有原谱方块算噪域；
+    /// - 拍平类谱面（定轨 / 陈列 / 旋转 / 扫线）整层不画 ⇒ 没有噪域；
+    /// - 纯配置谱面不画谱面自带的方块（拍平后坐标对不上），被标了噪域的按键周围那块矩形就是
+    ///   噪域本体；
+    /// - 强制定位铺整屏合成噪域、洞外全挡；「反向强制定位」反过来，只有按键那圈矩形算噪域；
+    ///   「噪域总开关」关掉时整屏也不铺、不挡；
+    /// - 「保留原噪域」决定原谱方块还画不画，也就决定它还算不算噪域；「噪域总开关」关掉时
+    ///   原谱方块同样不算。
+    pub fn touch_noise(&mut self, res: &Resource, t: f64) -> TouchNoise {
+        let none = TouchNoise {
+            chart_areas: false,
+            fullscreen: false,
+            rects: Vec::new(),
+        };
+        if res.config.fixed_lane_chart
+            || res.config.chart_mod_arrange
+            || res.config.rotary_chart
+            || res.config.sweep_chart
+        {
+            return none;
+        }
+        let show_chart_noise = res.config.render_block_area || res.config.simplified_block_area;
+        // 揭示模式不画噪域本体（`render_block_area` 在那之前就把合成噪域清空了），只把谱面
+        // 自带的方块描一圈轮廓，所以这里只剩原谱方块算噪域，纯配置谱面没有轮廓可画。
+        if res.config.block_area_reveal {
+            return TouchNoise {
+                chart_areas: res.config.render_block_area && !res.config.pure_config_chart,
+                fullscreen: false,
+                rects: Vec::new(),
+            };
+        }
+        if res.config.pure_config_chart {
+            if !res.config.pure_config_chart_noise {
+                return none;
+            }
+            return TouchNoise {
+                chart_areas: false,
+                fullscreen: false,
+                rects: self.position_rects(res, t, true).unwrap_or_default(),
+            };
+        }
+        if res.config.block_area_force_position {
+            // 「噪域总开关」关掉时整屏那块合成噪域也不铺（「噪域按键 / 判定线」只是贴在按键 /
+            // 判定线上的贴图，不算噪域），于是整层都不挡。
+            if !show_chart_noise {
+                return none;
+            }
+            return TouchNoise {
+                chart_areas: res.config.block_area_force_keep_noise,
+                fullscreen: !res.config.block_area_force_invert,
+                rects: self.position_rects(res, t, false).unwrap_or_default(),
+            };
+        }
+        TouchNoise {
+            chart_areas: show_chart_noise,
+            fullscreen: false,
+            rects: Vec::new(),
+        }
+    }
+
+    /// 按键周围那些矩形的 chart 坐标 `(x_min, y_min, x_max, y_max)`：「强制定位」的洞与
+    /// 「纯配置谱面」的按键噪域共用这一份几何。
+    ///
+    /// 中心取按键**在判定线上**的横坐标（判定线自身变换之后的 chart 坐标），不跟按键在屏幕上的
+    /// 高度跑：手指按在判定线上，矩形跟着判定线走才有意义。半宽 / 半高、时间窗都与渲染侧同一组
+    /// 配置（判定前 `*_time` 秒到判定后 `*_delay` 秒，长按按尾端算）；`noise` 选纯配置那组参数
+    /// 与「被噪域盖住」的按键，否则用强制定位那组与 `force_position_drawn`。
+    ///
+    /// `None` = 半宽 / 半高不为正，一个矩形都画不出来。
+    fn position_rects(&mut self, res: &Resource, t: f64, noise: bool) -> Option<Vec<[f32; 4]>> {
+        let (width, height, before, after) = if noise {
+            (
+                res.config.pure_config_chart_noise_width,
+                res.config.pure_config_chart_noise_height,
+                res.config.pure_config_chart_noise_time as f64,
+                res.config.pure_config_chart_noise_delay as f64,
+            )
+        } else {
+            (
+                res.config.block_area_force_width,
+                res.config.block_area_force_height,
+                res.config.block_area_force_time as f64,
+                res.config.block_area_force_delay as f64,
+            )
+        };
+        let screen_height = 2. / res.aspect_ratio;
+        let hw = width * screen_height / 10.;
+        let hh = height * screen_height * 0.5;
+        if hw <= 0. || hh <= 0. {
+            return None;
+        }
+        let mut rects = Vec::new();
+        for index in 0..self.lines.len() {
+            let xform = self.lines[index].now_transform(res, &self.lines);
+            let len = self.lines[index].notes.len();
+            for id in 0..len {
+                let note = &mut self.lines[index].notes[id];
+                // 时间窗与渲染侧一致：判定前 `*_time` 秒到判定后 `*_delay` 秒（长按按尾端算）
+                let end_time = match note.kind {
+                    NoteKind::Hold { end_time, .. } => end_time,
+                    _ => note.time,
+                };
+                if note.time - t > before || t - end_time > after {
+                    continue;
+                }
+                let selected = if noise {
+                    note.pure_config_noise
+                } else {
+                    note.force_position_drawn(res)
+                };
+                // fake 不是按键；隐藏的按键不画矩形（`Note::render` 在这之前就返回了）
+                if note.fake || note.hidden || !selected {
+                    continue;
+                }
+                note.object.translation.0.set_time(t);
+                let x = note.object.translation.0.now();
+                let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for (dx, dy) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
+                    let p = xform.transform_point(&Point::new(x + dx, dy));
+                    x0 = x0.min(p.x);
+                    y0 = y0.min(p.y);
+                    x1 = x1.max(p.x);
+                    y1 = y1.max(p.y);
+                }
+                rects.push([x0, y0, x1, y1]);
+            }
+        }
+        Some(rects)
+    }
+
     pub fn render_block_area(&self, res: &mut Resource) {
         // 判定范围（`Chart::render` 里画的，在本函数之前）读的是**上一帧**烘出来的噪域掩码
         // 画布 + 判定范围材质；这里先清掉，等这一帧的管线跑完（`native/shader.rs` 里
@@ -810,8 +959,9 @@ impl Chart {
         let forced = [BlockArea::force_position_fullscreen()];
         // 全屏那块合成噪域铺在**下层**：`render_all` 先铺 `underlay`、再铺 `blocks`，所以
         // 勾了「保留原噪域」时谱面自带的方块画在它上面（编号、岩浆贴图、简化文字都照旧）。
-        // 反向强制定位没有全屏块，`underlay` 是空的。
-        let underlay: &[BlockArea] = if force && !force_invert { &forced } else { &[] };
+        // 反向强制定位没有全屏块，`underlay` 是空的。「噪域总开关」关掉时同样不铺：那一层
+        // 也是噪域，判定按「关了就没有」处理（见 `touch_noise`），两边保持一致。
+        let underlay: &[BlockArea] = if force && !force_invert && show_chart_noise { &forced } else { &[] };
         // 谱面自带的方块：强制定位默认整层换掉，勾了「保留原噪域」才并进来（反向时同理）；
         // 噪域总开关关掉时也整层不画，只留「噪域按键」。
         let blocks: &[BlockArea] = if !show_chart_noise || (force && !keep_noise) { &[] } else { &self.block_areas };

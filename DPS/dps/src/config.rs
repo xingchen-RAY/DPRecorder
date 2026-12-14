@@ -138,6 +138,20 @@ pub struct Config {
     pub fxaa: bool,
     pub interactive: bool,
     pub note_scale: f32,
+    /// 「统一缩放」：各键型贴图按同一比例缩放，关掉时按各自宽高比拉伸
+    pub note_uniform_scale: bool,
+    /// 「长按局部遮挡」：长按条身被头尾端帽遮住的那一段按端帽裁掉
+    pub hold_partial_cover: bool,
+    /// 「负长度长按」：允许长按条长度为负（头尾互换），画出来是反向的条
+    pub negative_length_hold: bool,
+    /// 长按条粒子的间隔倍率：1.0 = 资源包默认，越小粒子越密
+    pub hold_particle_interval_ratio: f32,
+    /// 判定线长度（屏宽 / 10），默认 6.0
+    pub line_length: f32,
+    /// 背景黑色遮罩的不透明度（0~1），0 = 不压暗
+    pub background_dim: f32,
+    /// 玩家头像：结算界面用的图片路径，留空表示不画
+    pub player_avatar: String,
     pub mods: Mods,
     pub mp_enabled: bool,
     pub mp_address: String,
@@ -305,9 +319,17 @@ pub struct Config {
     pub render_ui_score: bool,
     pub render_ui_combo: bool,
     pub render_ui_bar: bool,
-    /// 「Milthm 界面」：游玩界面换成 Milthm 的布局与字体（分数 / 连击 / 曲名 / 难度 / 准确率 /
-    /// 暂停键 / 顶部进度条）。只换界面，按键皮肤与判定线不受影响。
+    /// 「Milthm 界面」：游玩界面换成 Milthm 的外观（HUD 布局与字体、圆形按键、判定线柔光、
+    /// 背景压暗糊化、噪声命中圈与散射粒子）。贴图与字体取自附带包 `appendant.milthm`。
     pub render_ui_milthm: bool,
+    /// 「Milthm 界面」的打击特效大小倍率：命中圈直径与散射细条粗细一起乘，1 = 参考工程原大小。
+    pub milthm_hit_fx_scale: f32,
+    /// 「Milthm 界面」的粒子散射范围倍率：细条飞出的距离与下沉量一起乘，1 = 参考工程原距离。
+    pub milthm_hit_fx_range: f32,
+    /// 「Milthm 界面」的长条特效间隔（秒）：按住期间每隔这么久补一次散射粒子。
+    pub milthm_hold_fx_interval: f32,
+    /// 「Milthm 界面」的散射粒子大小倍率：在「打击特效大小」之外再乘一次细条粗细，只影响细条。
+    pub milthm_scatter_size: f32,
     /// 「颠倒界面」的谱面开关：谱面相对屏幕的水平中线（中心 X 轴）镜像。
     ///
     /// 靠 `Chart::render` 的模型矩阵把 y 比例取反实现（与 `flip_x` 的 x 比例取反对称），
@@ -668,14 +690,14 @@ pub struct Config {
     ///（整条按住期间都算「还没判完」，洞一直留着），其它音符取 `time`。设成 0 即
     ///「判定完立刻盖回去」。
     pub block_area_force_delay: f32,
-    /// 「反向强制定位」：把强制定位的那圈矩形**本身当作噪域画出来**，其余地方不再铺噪域
-    ///（默认关闭）。只在 `block_area_force_position` 打开时有意义：此时不再生成那块全屏
-    /// 合成噪域，屏幕上只有每个按键周围的长方形是噪域 —— 与「除了按键，哪里都是噪域」
+    /// 「反向强制定位」：把强制定位的那圈矩形**本身当作噪域画出来**（矩形里也挡触摸），其余
+    /// 地方不再铺噪域（默认关闭）。只在 `block_area_force_position` 打开时有意义：此时不再生成
+    /// 那块全屏合成噪域，屏幕上只有每个按键周围的长方形是噪域 —— 与「除了按键，哪里都是噪域」
     /// 正好相反。矩形上不印噪域编号。
     pub block_area_force_invert: bool,
     /// 「保留原噪域」：强制定位不再**丢掉**谱面自带的 `blockAreaList`，而是把它与全屏那块
     /// 合成噪域**叠在一起画**（原版噪域排在合成块之后 ⇒ 画在它上层，编号/贴图/简化文字都
-    /// 照旧）—— 默认关闭，即原来的行为「整层换成合成全屏噪域」。
+    /// 照旧）—— 默认关闭，即原来的行为「整层换成合成全屏噪域」。判定也保留它：原谱方块照样挡。
     ///
     /// 只在 `block_area_force_position` 打开时有意义。与「反向强制定位」同时打开时，谱面
     /// 自带的噪域照常保留，按键周围那圈矩形也照常是噪域。早退判据不受影响：开着强制定位
@@ -903,6 +925,9 @@ pub struct Config {
     /// （官方 `judge_range.glsl` 的语义 `alpha *= 1 - 噪域覆盖度`）；关闭时判定范围照常
     /// 叠在噪域之上。噪域本身没开时本项无效果。
     pub judge_range_noise_occlusion: bool,
+    /// 记住每张谱面的速度：开启后进入谱面时套用上次游玩该谱面时的速度，
+    /// 游戏内调速结束时会写回该谱面。关闭时永远用「谱面速度」的全局值。
+    pub remember_chart_speed: bool,
     /// 「拖影效果」：只保留最近几帧的残影。
     ///
     /// 谱面与界面画在一张专用累积缓冲上：每帧先把上一帧整屏铺回来，再整体压暗一点
@@ -920,15 +945,20 @@ pub struct Config {
     /// 「纯配置谱面 · 竖判定线」：判定时刻的角度接近竖直的按键分到屏幕左右两条竖判定线上，
     /// 横判定线只留横向的按键（见 `core::pure_config`）。默认打开。
     pub pure_config_chart_side_lines: bool,
+    /// 「Rizline · Phi 样式」：Rizline 谱面的按键换成 Phigros 的 TAP / HOLD / DRAG 材质，
+    /// 界面（连击、分数、曲名）也换成 DPS 自己的。判定线、轨道、演出与镜头缩放照谱面原样
+    /// （见 `crate::rizline`）。关闭时按键是 Rizline 的圆形材质、也不画 DPS 的 HUD。默认关闭。
+    pub rizline_phi_style: bool,
     /// 「纯配置谱面」竖判定线距**最近那条屏幕竖边**的距离：`0.5` 是屏幕正中、`0.1` 是离边一成。
     pub pure_config_chart_side_x: f32,
     /// 「纯配置谱面」竖直判定的角度阈值：判定时刻的角度与水平方向相差多少度以内仍算横向按键。
     /// 默认 45，也就是 -45~45 与 135~225 留在横判定线上。
     pub pure_config_chart_angle: f32,
     /// 「纯配置谱面 · 按键噪域」：判定时刻落在谱面噪域里的按键，渲染时在它周围长出一块噪域矩形
-    /// （与「反向强制定位」同一个观感，但只画在被盖住的按键上）。默认打开。
+    /// （与「反向强制定位」同一个观感，但只画在被盖住的按键上），判定时这块矩形也挡触摸。
+    /// 默认打开。
     pub pure_config_chart_noise: bool,
-    /// 「纯配置谱面 · 按键噪域」矩形高度：全高 = 该值 × 屏幕高度（默认 0.2 ⇒ 20% 屏高）。
+    /// 「纯配置谱面 · 按键噪域」矩形高度：全高 = 该值 × 屏幕高度（默认 0.1 ⇒ 10% 屏高）。
     /// 与「强制定位」那一组分开，是因为这一层只画在被噪域盖住的按键上，大小常要另调。
     pub pure_config_chart_noise_height: f32,
     /// 「纯配置谱面 · 按键噪域」矩形宽度：半宽 = 该值 × 屏幕高度 / 10（与判定范围同一套基准）。
@@ -1140,6 +1170,13 @@ impl Default for Config {
             mp_address: "mp2.phira.cn:12345".to_owned(),
             mp_enabled: false,
             note_scale: 1.0,
+            note_uniform_scale: false,
+            hold_partial_cover: false,
+            negative_length_hold: false,
+            hold_particle_interval_ratio: 1.0,
+            line_length: 6.0,
+            background_dim: 0.1,
+            player_avatar: String::new(),
             offline_mode: false,
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             fullscreen_mode: false,
@@ -1179,7 +1216,7 @@ impl Default for Config {
             drag_alpha: 1.0,
             hold_body_alpha: 1.0,
             hold_width_scale: 1.0,
-            note_split_stretch: false,
+            note_split_stretch: true,
             rr_sp: false,
             rr_hit_fx_color: a.rr.hit_fx_color.clone(),
             rr_hit_fx_scale: a.rr.hit_fx_scale,
@@ -1198,7 +1235,7 @@ impl Default for Config {
             linecolor: "".to_string(),
             roman: false,
             chinese: false,
-            combo: "RECALL".to_string(),
+            combo: "COMBO".to_string(),
             lvl: 1.,
             difficulty: "".to_string(),
             diff: "".to_string(),
@@ -1229,6 +1266,10 @@ impl Default for Config {
             render_ui_combo: true,
             render_ui_bar: true,
             render_ui_milthm: false,
+            milthm_hit_fx_scale: 0.7,
+            milthm_hit_fx_range: 0.5,
+            milthm_hold_fx_interval: 0.04,
+            milthm_scatter_size: 1.4,
             flip_chart: false,
             flip_ui: false,
             mirror_angle: 0.,
@@ -1457,12 +1498,14 @@ impl Default for Config {
             judge_range_alpha: 0.1,
             judge_range_color: [1., 1., 1.],
             judge_range_noise_occlusion: true,
+            remember_chart_speed: false,
             preserve_framebuffer: false,
             render_extra: true,
             pure_config_chart: false,
             pure_config_chart_line_y: 0.1,
             pure_config_chart_speed: 2.8,
             pure_config_chart_side_lines: true,
+            rizline_phi_style: false,
             pure_config_chart_side_x: 0.05,
             pure_config_chart_angle: 45.,
             pure_config_chart_noise: true,

@@ -46,6 +46,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { toast, openExternal } from './common';
 import { applyPhiTheme } from './design/theme';
 import { sectionGateState } from './config/sectionGate';
+import { rizlineChartActive } from './config/renderNav';
 import TaskStrip from './components/TaskStrip.vue';
 import { pickActiveTask, useTasks } from './tasks';
 import { pageReady } from './pageLoad';
@@ -190,7 +191,7 @@ interface RenderGroup extends RenderLeaf {
 
 const renderHero: RenderLeaf = { id: 'sec-chart-info', label: 'title.chart-info', icon: 'mdi-image-outline' };
 
-const renderGroups: RenderGroup[] = [
+const allRenderGroups: RenderGroup[] = [
   {
     id: 'grp-render',
     label: 'title.render-group',
@@ -204,9 +205,6 @@ const renderGroups: RenderGroup[] = [
       // 没有 sec-output / sec-performance 这两个 id
       { id: 'sec-params', label: 'title.params', icon: 'mdi-tune-variant' },
       { id: 'sec-audio', label: 'title.audio', icon: 'mdi-music-note' },
-      { id: 'sec-player', label: 'title.player', icon: 'mdi-account' },
-      // 多语言在渲染-更多里，做成三级菜单行（本组末尾这个二级分区「更多」里）
-      { id: 'sec-more-render', label: 'more', icon: 'mdi-dots-horizontal' },
     ],
   },
   {
@@ -216,6 +214,8 @@ const renderGroups: RenderGroup[] = [
     children: [
       { id: 'sec-render-item', label: 'render-item', icon: 'mdi-layers-outline' },
       { id: 'sec-chart-bg', label: 'title.background', icon: 'mdi-image-outline' },
+      // 「玩家」排在「界面」后面（顺序 = 页面顺序）
+      { id: 'sec-player', label: 'title.player', icon: 'mdi-account' },
       { id: 'sec-chart-key', label: 'title.keys', icon: 'mdi-music-note' },
       // 判定线分区紧跟在按键之后（顺序 = 页面顺序）
       { id: 'sec-chart-line', label: 'title.judge-line', icon: 'mdi-minus' },
@@ -224,15 +224,28 @@ const renderGroups: RenderGroup[] = [
       // 「谱面修改」这一页和 Editor 的谱面修改页是同一段控件（`../components/ConfigView.vue` 与
       // `./ChartModView.vue`），两边都能改，落盘的是同一份工作配置
       { id: 'sec-chart-mod', label: 'title.chart-mod', icon: 'mdi-pencil-ruler' },
-      // 「判定」与「谱面进水」都在本组末尾的「更多」分区里，不单列
+      // 「判定」「谱面进水」「罗马音 / 中文」都在本组末尾的「更多」分区里，不单列
       { id: 'sec-more-chart', label: 'more', icon: 'mdi-dots-horizontal' },
       // 本组最后的「谱面·调试」不列进左栏：它默认整块关着（纯界面总开关），只在页面上留一行标题。
     ],
   },
 ];
 
+/** Rizline 谱面：「谱面」组换成它自己的那一页（判定线 / 按键 / 演出由谱面包决定，
+ *  Phigros 那套开关改了不生效），左栏子项跟着换。 */
+const renderGroups = computed(() =>
+  allRenderGroups.map((group) =>
+    group.id === 'grp-chart' && rizlineChartActive.value
+      ? { ...group, children: [{ id: 'sec-rizline', label: 'title.rizline', icon: 'mdi-music-circle-outline' }] }
+      : group,
+  ),
+);
+
 // 页面顺序：hero → 每个组 → 组里的叶子
-const renderOrder: RenderLeaf[] = [renderHero, ...renderGroups.flatMap((g) => [g as RenderLeaf, ...g.children])];
+const renderOrder = computed<RenderLeaf[]>(() => [
+  renderHero,
+  ...renderGroups.value.flatMap((g) => [g as RenderLeaf, ...g.children]),
+]);
 
 const railCollapsed = useStorage<boolean>('navRailCollapsed', false);
 const activeSection = ref(renderHero.id);
@@ -316,8 +329,8 @@ function onAnyScroll() {
     const scroller = document.querySelector('.render-view__scroll');
     if (!scroller) return;
     const line = scroller.getBoundingClientRect().top + 28;
-    let current = renderOrder[0]!.id;
-    for (const s of renderOrder) {
+    let current = renderOrder.value[0]!.id;
+    for (const s of renderOrder.value) {
       const el = anchorEl(s.id);
       if (el && el.getBoundingClientRect().top <= line) current = s.id;
     }

@@ -12,6 +12,9 @@ export interface ChartInfo {
   illustrator: string;
 
   chart: string;
+  /** 引擎判定的谱面格式（`rpe` / `pec` / `pgr` / `pbc` / `rizline`），由后端读谱面内容得出。
+   *  界面靠它决定显示哪套谱面配置；查询串带来的旧 info 可能没有这个字段。 */
+  format?: string | null;
   music: string;
   illustration: string;
   unlockVideo: string;
@@ -241,7 +244,7 @@ export interface RenderConfig {
   reverse: boolean;
   playerAvatar: string | null;
   playerName: string;
-  playerRks: number;
+  playerRks: number | null;
   sampleCount: number;
   fxaa: boolean;
   resPackPath: string | null;
@@ -302,8 +305,16 @@ export interface RenderConfig {
   renderUiScore: boolean;
   renderUiCombo: boolean;
   renderUiBar: boolean;
-  /** Milthm 界面：只替换游玩界面的 HUD（分数 / 连击 / 曲名 / 难度 / 准确率 / 暂停键 / 顶部细条）。 */
+  /** Milthm UI：游玩界面换成 Milthm 的外观（HUD、圆形按键、判定线柔光、背景压暗、噪声命中特效）。 */
   renderUiMilthm: boolean;
+  /** Milthm UI的打击特效大小倍率：命中圈直径与散射细条粗细一起乘，1 = 参考工程原大小。 */
+  milthmHitFxScale: number;
+  /** Milthm UI的粒子散射范围倍率：细条飞出的距离与下沉量一起乘，1 = 参考工程原距离。 */
+  milthmHitFxRange: number;
+  /** Milthm UI的长条特效间隔（秒）：按住期间每隔这么久放一次散射粒子，参考工程是 0.01。 */
+  milthmHoldFxInterval: number;
+  /** Milthm UI的散射粒子大小倍率：在「打击特效大小」之外再乘一次细条粗细，只影响细条。 */
+  milthmScatterSize: number;
   /** 颠倒界面 · 谱面：谱面相对屏幕的水平中线镜像（判定线、按键、噪域、打击特效一起）。 */
   flipChart: boolean;
   /** 颠倒界面 · 界面：分数 / 连击 / 曲名 / 难度等界面元素原地转 180°（位置不变）。 */
@@ -779,6 +790,8 @@ export interface RenderConfig {
   pureConfigChartNoiseDelay: number;
   /** 「定轨谱面」：把所有判定线拍平成一条横向基准线，按键按判定时刻吸附到固定轨道（谱面文件不受影响） */
   fixedLaneChart: boolean;
+  /** 「Rizline · Phi 样式」：Rizline 谱面改用 Phigros 的判定线与按键材质预览，不画 Rizline 的演出线 */
+  rizlinePhiStyle: boolean;
   /** 「定轨谱面」相邻轨道间隔：屏宽的几成，0.14 = 屏宽 14% */
   fixedLaneGap: number;
   /** 「定轨谱面」按键流速：越大落得越快 */

@@ -121,7 +121,18 @@ const PLAYER = {
     toUi: (value) => value || undefined,
   },
   playerName: { widget: 'text' },
-  playerRks: { widget: 'number', range: '≥ 0' },
+  playerRks: {
+    widget: 'number',
+    range: '> 0',
+    note: '界面留空 = null，结算界面就不画 RKS 那一行',
+    // 默认值是数字，但**可以留空**：留空要落盘成 null，不能交给 `defaultConfigValue`
+    // （那边是 `parseFloat("")` = NaN，全靠 JSON.stringify 把 NaN 写成 null 才碰巧对）
+    toConfig: (ui) => {
+      const n = parseFloat(ui.playerRks);
+      return Number.isFinite(n) ? n : null;
+    },
+    toUi: (value) => (value == null ? '' : String(value)),
+  },
   challengeColor: {
     widget: 'autocomplete',
     note: '界面是本地化色名，配置是 STD_CHALLENGE_COLORS 里的英文词',
@@ -204,6 +215,14 @@ const RENDER_ITEM = {
   renderUiCombo: { widget: 'checkbox' },
   renderUiBar: { widget: 'checkbox' },
   renderUiMilthm: { widget: 'checkbox' },
+  milthmHitFxScale: {
+    enabled: (ui) => ui.particle && ui.renderUiMilthm, widget: 'number', unit: '倍', range: '> 0' },
+  milthmHitFxRange: {
+    enabled: (ui) => ui.particle && ui.renderUiMilthm, widget: 'number', unit: '倍', range: '≥ 0' },
+  milthmHoldFxInterval: {
+    enabled: (ui) => ui.particle && ui.renderUiMilthm, widget: 'number', unit: '秒', range: '> 0' },
+  milthmScatterSize: {
+    enabled: (ui) => ui.particle && ui.renderUiMilthm, widget: 'number', unit: '倍', range: '> 0' },
   flipChart: { widget: 'checkbox' },
   flipUi: { widget: 'checkbox' },
   mirrorAngle: { widget: 'number', uiValue: 'number', unit: '度' },
@@ -393,6 +412,8 @@ const CHART = {
   // 「定轨谱面」：一个开关 + 四个参数，与纯配置谱面同族（同样不能写 `uiValue: 'number'`）。
   // 界面在隐藏的「测试」分区里（`sec-chart-test`），且不参与「谱面修改」的落地顺序。
   fixedLaneChart: { widget: 'checkbox' },
+  // 「Rizline · Phi 样式」：单个开关，界面在「谱面」组里 Rizline 自己的分区（`sec-rizline`）。
+  rizlinePhiStyle: { widget: 'checkbox' },
   fixedLaneGap: { widget: 'number', range: '≥ 0' },
   fixedLaneSpeed: { widget: 'number', range: '> 0' },
   fixedLaneLineY: { widget: 'number', range: '0~1' },

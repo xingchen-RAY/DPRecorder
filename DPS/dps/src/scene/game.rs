@@ -5,6 +5,7 @@ crate::tl_file!("game");
 use chinese_number::{ChineseCase, ChineseCountMethod, ChineseVariant, NumberToChinese};
 use super::{
     draw_background,
+    draw_background_alpha,
     ending::RecordUpdateState,
     loading::{BasicPlayer, UpdateFn, UploadFn},
     request_input, return_input, show_message, take_input, EndingScene, NextScene, Scene,
@@ -18,7 +19,7 @@ use crate::{
     gyro::GYRO,
     info::{ChartFormat, ChartInfo},
     judge::Judge,
-    parse::{RPE_WIDTH, parse_extra, parse_pec, parse_phigros, parse_rpe},
+    parse::{RPE_WIDTH, parse_extra, parse_pec, parse_phigros, parse_rpe, parse_rizline},
     time::TimeManager,
     ui::{RectButton, TextPainter, Ui}
 };
@@ -49,7 +50,10 @@ pub const WAIT_TIME: f64 = 0.5;
 pub const NOTE_TAIL_PAD: f64 = 0.5;
 const AFTER_TIME: f64 = 0.7;
 
-// 暂停界面（`overlay_ui` 里 `tm.paused()` 那一段）的版式。
+// 暂停界面（`overlay_ui` 里 `tm.paused()` 那一段）的「控件区」版式。
+//
+// 这套只给预览（AUTOPLAY）与练习 / 偏移校准用；手动游玩的普通 / 无重开模式走 Phira-Pro 那套
+// （整屏压暗 + 正中三个大图标，见 `PHIRA_PAUSE_*` 与 `phira_pause_menu`）。
 //
 // 右下角一块**没有底色**的控件区，右边贴死，不画背景板：
 //   第 1 行  起止时间 ··············· 三个按键
@@ -122,6 +126,30 @@ const UI_TIME_Y: f32 = 0.405;
 const UI_TIME_SIZE: f32 = 0.28;
 /// 第 3 行「当前时间」和「速度」的字号：两者高度保持一致。
 const UI_ROW3_SIZE: f32 = 0.34;
+
+// 游玩模式（没开 AUTOPLAY 的普通游玩）的暂停界面照 Phira-Pro 的版式：
+// 整屏压一层半透明黑，正中横排三个大图标（返回 / 重试 / 继续），没有控件区底板、没有时间轴。
+// 预览（AUTOPLAY）与练习 / 偏移校准继续用上面那套右下角控件区（进度条、倍速是那些模式要用的）。
+// 坐标与上面同一空间（y 正数朝下、960 px/单位），y = 0 即屏幕正中。
+const PHIRA_PAUSE_DIM: f32 = 0.6;
+const PHIRA_PAUSE_ICON_SIZE: f32 = 0.12;
+const PHIRA_PAUSE_ICON_X: [f32; 3] = [-0.17, 0., 0.17];
+const PHIRA_PAUSE_ICON_HIT: f32 = 0.07;
+
+/// 按素材里图形实际的包围盒裁出来，再等比缩放到统一高度 `h`**居中**放在 `(cx, cy)`。
+/// 留白差别很大，不裁直接塞进同样大小的方框会一大一小；居中是为了让三个键在屏幕上等距。
+fn draw_pause_icon_at(
+    tex: Texture2D,
+    cx: f32,
+    cy: f32,
+    color: Color,
+    src: (f32, f32, f32, f32),
+    h: f32,
+) {
+    let (_, _, sw, sh) = src;
+    let k = h / sh;
+    draw_pause_icon(tex, cx - sw * k / 2., cy - sh * k / 2., color, src, h);
+}
 
 /// 按素材里图形实际的包围盒裁出来，再等比缩放到统一高度 `h`，以 `(x, y)` 为左上角画出去。
 /// 暂停菜单三张图的留白差别很大，不裁直接塞进同样大小的方框会一大一小。
@@ -255,6 +283,9 @@ pub struct GameScene {
     pub mode: GameMode,
     pub res: Resource,
     pub chart: Chart,
+    /// Rizline 谱面的原生渲染状态：画面整块由它接管，`chart.lines` 只用于判定与进度条。
+    /// 「Phi 样式」不改几何，只把按键贴图换成 DPS 的皮肤、并让 DPS 的 HUD 叠上来。
+    rizline: Option<crate::rizline::RizlineRender>,
     pub judge: Judge,
     pub gl: InternalGlContext<'static>,
     player: Option<BasicPlayer>,
@@ -292,6 +323,12 @@ pub struct GameScene {
     xuejiang_sp_volume_time: f64,
     /// 「雪降SP」特殊演出：高响度分位的响度，音量进度条按它归一化
     xuejiang_sp_volume_ref: f32,
+
+    /// 「Milthm UI」HUD 的分数滚动状态：`(起点值, 目标值, 起滚时刻)`，语义照 Milthm 的
+    /// `scoreAnim`。放在场景上而不是每帧重算，是因为「从当前显示值接着滚」要记住上一帧的值。
+    milthm_score_anim: (f64, f64, f64),
+    /// 「Milthm UI」HUD 的连击弹跳状态：`(上次连击值, 起跳时刻)`，语义照 `comboScaleAnim`。
+    milthm_combo_anim: (u32, f64),
 }
 
 macro_rules! reset {
@@ -309,6 +346,9 @@ macro_rules! reset {
         $self.xuejiang_sp_revealed = false;
         $self.xuejiang_sp_volume = 0.;
         $self.xuejiang_sp_volume_time = 0.;
+        // Milthm 版 HUD 的动画状态跟着清零：重开一局从 0 显示，不从上一局的分数滚下来
+        $self.milthm_score_anim = (0., 0., f64::NEG_INFINITY);
+        $self.milthm_combo_anim = (u32::MAX, f64::NEG_INFINITY);
         $self.pause_rewind = PauseRewind {
             time: None,
             duration: None,
@@ -347,6 +387,9 @@ macro_rules! rewind {
 /// 回退后静音打击音效与打击粒子的时长（秒），用 `pause_rewind` 的倒计时机制自动恢复。
 const REWIND_MUTE: f64 = 0.3;
 
+/// 「Milthm UI」里分数滚动与连击弹跳的时长（秒），照 Milthm 的 `scoreAnim` / `comboScaleAnim`。
+const MILTHM_HUD_ANIM: f64 = 0.15;
+
 macro_rules! reset_music_speed {
     ($self:ident, $res:expr, $tm:ident) => {{
         debug!("recreate music");
@@ -376,6 +419,17 @@ impl GameScene {
     pub const FADEOUT_TIME: f64 = WAIT_TIME + Self::WAIT_AFTER_TIME;
 
     pub async fn load_chart_bytes(fs: &mut dyn FileSystem, info: &ChartInfo) -> Result<Vec<u8>> {
+        // 超过上限的谱面整份读进来会在解析前把手机撑爆：直接报错，别让系统杀进程。
+        if let Ok(size) = fs.file_size(&info.chart).await {
+            if size > crate::fs::MAX_CHART_FILE_SIZE {
+                bail!(
+                    "Chart file {} is too large to load ({}, limit {})",
+                    info.chart,
+                    crate::fs::human_size(size),
+                    crate::fs::human_size(crate::fs::MAX_CHART_FILE_SIZE)
+                );
+            }
+        }
         if let Ok(bytes) = fs.load_file(&info.chart).await {
             return Ok(bytes);
         }
@@ -522,6 +576,8 @@ impl GameScene {
                 if text.starts_with('{') {
                     if text.contains("\"META\"") {
                         ChartFormat::Rpe
+                    } else if text.contains("\"linePoints\"") {
+                        ChartFormat::Rizline
                     } else {
                         ChartFormat::Pgr
                     }
@@ -536,11 +592,26 @@ impl GameScene {
             ChartFormat::Rpe => parse_rpe(&text?, fs, extra).await,
             ChartFormat::Pgr => parse_phigros(&text?, extra),
             ChartFormat::Pec => parse_pec(&text?, extra),
+            ChartFormat::Rizline => parse_rizline(
+                &bytes,
+                extra,
+                crate::parse::RizlineOptions { offset: info.offset, ..Default::default() },
+            ),
             ChartFormat::Pbc => {
                 let mut r = BinaryReader::new(Cursor::new(bytes));
                 r.read()
             }
         }?;
+        // 「物量爆炸」谱面：按键数超过上限就直接报错。解析本身已经吃掉一大块内存，
+        // 再让每帧把这些按键走一遍，手机上只会卡到被系统杀掉，不如打开时就说清楚放不下。
+        let notes = chart.lines.iter().map(|it| it.notes.len()).sum::<usize>();
+        if notes > crate::fs::MAX_CHART_NOTES {
+            bail!(
+                "Chart {} has too many notes ({notes}, limit {})",
+                info.chart,
+                crate::fs::MAX_CHART_NOTES
+            );
+        }
         if load_textures {
             chart.load_textures(fs).await?;
         }
@@ -669,6 +740,10 @@ impl GameScene {
 
         let judge = Judge::new(&chart, res.info.berry_hold);
 
+        // Rizline 谱面：画面交给 [`crate::rizline`] 的原生管线，`chart.lines` 只管判定。
+        // 管线带状态（已出手的按键、命中特效的余时），所以挂在场景上而不是谱面上。
+        let chart_rizline = chart.rizline.take().map(crate::rizline::RizlineRender::new);
+
         let exercise_range = offset + res.config.play_start_time..res.track_length;
         
         // Prepare extra sfx from chart.hitsounds
@@ -715,6 +790,7 @@ impl GameScene {
             mode,
             res,
             chart,
+            rizline: chart_rizline,
             judge,
             gl: unsafe { get_internal_gl() },
             player,
@@ -749,6 +825,9 @@ impl GameScene {
             xuejiang_sp_volume: 0.,
             xuejiang_sp_volume_time: 0.,
             xuejiang_sp_volume_ref,
+
+            milthm_score_anim: (0., 0., f64::NEG_INFINITY),
+            milthm_combo_anim: (u32::MAX, f64::NEG_INFINITY),
         })
     }
 
@@ -879,6 +958,8 @@ impl GameScene {
         self.effects = effects;
         self.chart = chart;
         self.judge = judge;
+        // 重新载入时把原生渲染状态一起换掉（换谱面 / 改配置后都会走到这里）。
+        self.rizline = self.chart.rizline.take().map(crate::rizline::RizlineRender::new);
         self.bad_notes.clear();
         self.res.disable_hit_fx = true;
         Ok(())
@@ -1167,11 +1248,32 @@ impl GameScene {
         draw.draw_with_font(font.as_mut())
     }
 
-    /// 「Milthm 界面」的游玩 HUD。
+    /// 一段 [`MILTHM_HUD_ANIM`] 秒线性过渡的当前值：`(起点值, 目标值, 起滚时刻)`。
     ///
-    /// 坐标按 Milthm 1920×1080 的界面清单换算：1 单位 = 540 设计像素，y=-1 是屏幕上沿
-    /// （与默认界面同一套 UI 相机），`fade` 与默认界面一致，开场/结束整体上下滑动。字号按
-    /// `0.04 * size * 画面高` 换算，1080p 下 1 个 size 单位 = 43.2 像素。
+    /// 目标值一变就从「当前显示到哪儿」接着滚（调用方负责换上新起点），所以快速连击时数字
+    /// 追着分数跑、不会跳。
+    fn anim_value(anim: (f64, f64, f64), now: f64) -> f64 {
+        let t = ((now - anim.2) / MILTHM_HUD_ANIM).clamp(0., 1.);
+        anim.0 + (anim.1 - anim.0) * t
+    }
+
+    /// Milthm 连击数字的弹跳缩放：值一变就重启一段 [`MILTHM_HUD_ANIM`] 秒的
+    /// `1 + 0.07·sin(πt)`（起手放大 7%，落到原大）。`(上次连击值, 起跳时刻)` 由调用方持有。
+    fn combo_scale(anim: &mut (u32, f64), combo: u32, now: f64) -> f32 {
+        if anim.0 != combo {
+            *anim = (combo, now);
+        }
+        let t = ((now - anim.1) / MILTHM_HUD_ANIM).clamp(0., 1.);
+        1. + 0.07 * (t * std::f64::consts::PI).sin() as f32
+    }
+
+    /// 「Milthm UI」的游玩 HUD。
+    ///
+    /// 坐标与字号都照 Milthm 1920×1080 的界面清单（`MilCalculatedFrame` 里那些
+    /// `Vec2(屏宽) * Vec2{rx, ry}`：两轴都按**宽度**折合，所以 1 单位 = 1 像素当宽 1920）。
+    /// 这里 1 单位 = 540 设计像素，y=-1 是屏幕上沿（与默认界面同一套 UI 相机），`fade` 与默认
+    /// 界面一致，开场/结束整体上下滑动；字号按 `0.04 * size * 画面高` 换算，1080p 下 1 个 size
+    /// 单位 = 43.2 像素。
     fn draw_milthm_ui(
         ui: &mut Ui,
         chart: &Chart,
@@ -1180,6 +1282,9 @@ impl GameScene {
         p: f32,
         alpha: f32,
         progress: f32,
+        now: f64,
+        score_anim: &mut (f64, f64, f64),
+        combo_anim: &mut (u32, f64),
     ) {
         let aspect = res.aspect_ratio;
         let fade = (1. - p) * 0.4;
@@ -1189,110 +1294,137 @@ impl GameScene {
         let y_top = |v: f32| -1. + px(v) - fade;
         let font = |v: f32| v / 43.2;
 
-        // 顶部细条：Milthm 的 Pro 是一张横向渐隐的白色贴图，这里按谱面进度截宽。
-        // 进度条关闭时整条不画，与默认界面的开关语义一致。
+        // 顶部细条：Milthm 的 Pro 是一张横向渐隐的白色贴图（128×2，贴图自带渐隐），
+        // 贴在最上沿、高 9 像素，按谱面进度截宽。进度条关闭时整条不画，与默认界面的开关语义一致。
         if res.config.render_ui_bar && progress > 0. {
-            if let Some(pro) = res.milthm_pro.as_ref() {
-                let y = y_top(-7.5);
-                let rect = Rect::new(-aspect, y, 2. * aspect * progress, px(15.));
-                chart.with_element(ui, res, UIElement::Bar, Some((-aspect, y)), Some((-aspect, y)), |ui, color| {
-                    ui.fill_rect(rect, (**pro, rect, ScaleType::Fit, Color { a: color.a * alpha * 0.6, ..color }));
-                });
-            }
+            let y = y_top(0.);
+            let rect = Rect::new(-aspect, y, 2. * aspect * progress, px(9.));
+            chart.with_element(ui, res, UIElement::Bar, Some((-aspect, y)), Some((-aspect, y)), |ui, color| {
+                let c = Color { a: color.a * alpha, ..color };
+                match res.milthm_pro.as_ref() {
+                    Some(pro) => ui.fill_rect(rect, (**pro, rect, ScaleType::Fit, c)),
+                    // 包里没有这张贴图时退成一条纯白细条，位置与高度不变
+                    None => ui.fill_rect(rect, c),
+                }
+            });
         }
 
-        // 暂停键：Milthm 是白色圆底加两条镂空竖杠。
+        // 暂停键：Milthm 是白色圆底加两条镂空竖杠，78 像素见方、整体 67% 不透明。
         if res.config.render_ui_pause {
-            if let Some(pause) = res.milthm_pause.as_ref() {
-                let cx = x_left(95.);
-                let cy = y_top(94.);
-                let s = px(76.8);
-                let rect = Rect::new(cx - s / 2., cy - s / 2., s, s);
-                chart.with_element(ui, res, UIElement::Pause, Some((cx, cy)), Some((cx, cy)), |ui, color| {
-                    ui.fill_rect(rect, (**pause, rect, ScaleType::Fit, Color { a: color.a * alpha, ..color }));
-                });
-            }
+            let cx = x_left(95.);
+            let cy = y_top(94.);
+            let s = px(78.);
+            let rect = Rect::new(cx - s / 2., cy - s / 2., s, s);
+            chart.with_element(ui, res, UIElement::Pause, Some((cx, cy)), Some((cx, cy)), |ui, color| {
+                let c = Color { a: color.a * alpha * 0.67, ..color };
+                match res.milthm_pause.as_ref() {
+                    Some(pause) => ui.fill_rect(rect, (**pause, rect, ScaleType::Fit, c)),
+                    // 包里没有这张贴图时画两根纯白竖杠，位置与粗细照 Milthm 的镂空尺寸
+                    None => {
+                        let bar = s * 0.15;
+                        let h = s * 0.46;
+                        ui.fill_rect(Rect::new(cx - s * 0.19 - bar / 2., cy - h / 2., bar, h), c);
+                        ui.fill_rect(Rect::new(cx + s * 0.19 - bar / 2., cy - h / 2., bar, h), c);
+                    }
+                }
+            });
         }
 
         // 曲名与难度：左上角两行，都带一层柔边投影（不是描边）。
         if res.config.render_ui_name {
-            let x = x_left(190.7);
-            let y = y_top(73.);
+            let x = x_left(191.);
+            let y = y_top(76.26);
             let width = px(536.9);
             chart.with_element(ui, res, UIElement::Name, Some((x, y)), Some((x, y)), |ui, color| {
                 let c = Color { a: color.a * alpha, ..color };
                 let shadow = Color::new(0., 0., 0., c.a * 0.5);
-                Self::milthm_text(ui, &res.milthm_font, &res.info.name, x + 0.002, y + 0.002, (0., 0.5), font(38.4), shadow, Some(width));
-                Self::milthm_text(ui, &res.milthm_font, &res.info.name, x, y, (0., 0.5), font(38.4), c, Some(width));
+                Self::milthm_text(ui, &res.milthm_font, &res.info.name, x + 0.002, y + 0.002, (0., 0.5), font(38.66), shadow, Some(width));
+                Self::milthm_text(ui, &res.milthm_font, &res.info.name, x, y, (0., 0.5), font(38.66), c, Some(width));
             });
         }
         if res.config.render_ui_difficulty {
             // 与默认界面一致：判定线绑了 Level 就显示含难度名的完整文本，否则显示缩写。
             let level = chart.has_element(UIElement::Level);
             let text = if level || res.config.render_ui_level { &res.info.difficulty } else { &res.info.diff };
-            let x = x_left(190.7);
-            let y = y_top(118.);
+            let x = x_left(191.);
+            let y = y_top(116.08);
             let width = px(536.5);
             let element = if level { UIElement::Level } else { UIElement::Dif };
             chart.with_element(ui, res, element, Some((x, y)), Some((x, y)), |ui, color| {
-                let c = Color { a: color.a * alpha * 0.639, ..color };
+                // Milthm 的难度行是同一份白色的 75% 不透明
+                let c = Color { a: color.a * alpha * 0.75, ..color };
                 let shadow = Color::new(0., 0., 0., c.a * 0.5);
-                Self::milthm_text(ui, &res.milthm_font, text, x + 0.002, y + 0.002, (0., 0.5), font(28.8), shadow, Some(width));
-                Self::milthm_text(ui, &res.milthm_font, text, x, y, (0., 0.5), font(28.8), c, Some(width));
+                Self::milthm_text(ui, &res.milthm_font, text, x + 0.002, y + 0.002, (0., 0.5), font(29.08), shadow, Some(width));
+                Self::milthm_text(ui, &res.milthm_font, text, x, y, (0., 0.5), font(29.08), c, Some(width));
             });
         }
 
-        // 连击与上方标题：全 Perfect 时显示 ALL PERFECT，只是没有 Bad/Miss 时显示 FULL COMBO。
+        // 连击：数字在上、标题在下，都是白色。标题取「连击文本」那个配置（默认 AUTOPLAY；
+        // 渲染侧遇到哨兵值或超长文本也换成 AUTOPLAY），取法与默认界面一致。
+        // 数字每次变化都按 Milthm 的 `comboScaleAnim` 弹一下（1 → 1.07 → 1）。
         if res.config.render_ui_combo {
-            let counts = judge.counts();
-            let title = if counts[1] == 0 && counts[2] == 0 {
-                "ALL PERFECT"
-            } else if counts[2] == 0 {
-                "FULL COMBO"
-            } else {
-                ""
-            };
-            let combo = match judge.combo() {
+            let combo_value = judge.combo();
+            let combo = match combo_value {
                 0 => "0".to_string(),
                 n if res.config.roman => Self::int_to_roman(n),
                 n if res.config.chinese => Self::int_to_chinese(n),
                 n => n.to_string(),
             };
+            // 标题取法与默认界面一致：哨兵值画 COMBO；游玩时真开 AUTOPLAY 才换字，
+            // 渲染侧把「冒充 COMBO」或超长文本换成 AUTOPLAY；其余照抄用户文本。
+            let autoplay_label = if cfg!(feature = "play") {
+                res.config.autoplay()
+            } else {
+                validate_combo(&res.config.combo) || res.config.combo.len() > 50
+            };
+            let label = if res.config.combo == "debug.uncovertext.autoplay" {
+                "COMBO"
+            } else if autoplay_label {
+                "AUTOPLAY"
+            } else {
+                res.config.combo.as_str()
+            };
+            let scale = Self::combo_scale(combo_anim, combo_value, now);
             let cx = x_left(960.);
-            let cy = y_top(128.);
+            let cy = y_top(130.);
             let tx = x_left(960.);
             let ty = y_top(69.);
             chart.with_element(ui, res, UIElement::ComboNumber, Some((cx, cy)), Some((cx, cy)), |ui, color| {
                 let c = Color { a: color.a * alpha, ..color };
-                if !combo.is_empty() {
-                    Self::milthm_text(ui, &res.milthm_font, &combo, cx, cy, (0.5, 0.5), font(51.2), c, Some(px(240.)));
-                }
-                if !title.is_empty() {
-                    Self::milthm_text(ui, &res.milthm_font, title, tx, ty, (0.5, 0.5), font(38.4), c, Some(px(400.)));
-                }
+                Self::milthm_text(ui, &res.milthm_font, &combo, cx, cy, (0.5, 0.5), font(50.56 * scale), c, Some(px(400.)));
+                Self::milthm_text(ui, &res.milthm_font, label, tx, ty, (0.5, 0.5), font(38.66), c, Some(px(400.)));
             });
         }
 
-        // 分数与准确率：右上角右对齐。罗马/中文数字开关沿用，其余直接显示数值，不补前导零。
+        // 分数与准确率：右上角右对齐。分数补到 7 位（Milthm 是 `{:07}`），并按 Milthm 的
+        // `scoreAnim` 滚动过去：值一变就重启一段 0.15 秒的线性过渡；准确率固定两位小数。
         if res.config.render_ui_score {
             let value = (judge.score() / 1_000_000. * res.info.score_total as f64).round() as u32;
             // 「谱面倒放」：分数改成扣分 —— 从满分开始往下扣，全 Perfect 就一路扣到 0。
             let value = if res.config.reverse { res.info.score_total.saturating_sub(value) } else { value };
+            let target = value as f64;
+            // 目标值变了就从「当前显示到哪儿」接着滚，快速连击时分数不会跳
+            if (target - score_anim.1).abs() > 0.5 {
+                *score_anim = (Self::anim_value(*score_anim, now), target, now);
+            }
+            let shown = Self::anim_value(*score_anim, now).round() as u32;
             let score = if res.config.roman {
-                Self::int_to_roman(value)
+                Self::int_to_roman(shown)
             } else if res.config.chinese {
-                Self::int_to_chinese(value)
+                Self::int_to_chinese(shown)
             } else {
-                value.to_string()
+                // Milthm 定死 7 位；谱面总分位数更多时按它的位数补，免得数字被截掉
+                let width = res.info.score_total.to_string().len().max(7);
+                format!("{:0>width$}", shown, width = width)
             };
-            let sx = x_right(1867.9);
-            let sy = y_top(41.9);
-            let ax = x_right(1867.9);
-            let ay = y_top(107.1);
+            let sx = x_right(1872.46);
+            let sy = y_top(76.);
+            let ax = x_right(1872.46);
+            let ay = y_top(128.34);
             chart.with_element(ui, res, UIElement::Score, Some((sx, sy)), Some((sx, sy)), |ui, color| {
-                Self::milthm_text(ui, &res.milthm_font, &score, sx, sy, (1., 0.), font(51.2), Color { a: color.a * alpha, ..color }, Some(px(335.8)));
+                Self::milthm_text(ui, &res.milthm_font, &score, sx, sy, (1., 0.5), font(51.52), Color { a: color.a * alpha, ..color }, Some(px(360.)));
                 let acc = format!("{:.2}%", judge.real_time_accuracy() * 100.);
-                Self::milthm_text(ui, &res.milthm_font, &acc, ax, ay, (1., 0.), font(38.4), Color { a: color.a * alpha * 0.639, ..color }, Some(px(336.)));
+                Self::milthm_text(ui, &res.milthm_font, &acc, ax, ay, (1., 0.5), font(38.66), Color { a: color.a * alpha * 0.75, ..color }, Some(px(336.)));
             });
         }
     }
@@ -1329,7 +1461,7 @@ impl GameScene {
         let pause_w = 0.011 * scale_ratio;
         let pause_h = pause_w * 3.5;
         // 常驻的暂停小按钮：默认界面保持 Phira 原来的位置（左上角、分数下面），
-        // Milthm 界面按它的界面清单放在 (95,94)（设计像素）。
+        // Milthm UI按它的界面清单放在 (95,94)（设计像素）。
         // 这个不能动：右下角那套是「暂停界面」的菜单按钮，和它无关。
         let pause_center = if res.config.render_ui_milthm {
             Point::new(-aspect_ratio + 95. / 540., -1. + 94. / 540. - (1. - p) * 0.4)
@@ -1365,14 +1497,31 @@ impl GameScene {
             ui.fill_circle(pause_center.x, pause_center.y, 0.05 * scale_ratio, Color::new(1., 1., 1., 0.5));
         }
 
-        // 「Milthm 界面」整套重画：只换游玩 HUD，不碰判定线、按键皮肤与结算。
+        // 「Rizline 谱面」的原生画面：分数、连击、曲名、难度这些 HUD 由 `rizline` 模块按 Rizline
+        // 的排版画，DPS 这套不再叠上去。开了「Phi 样式」时 HUD 换回 DPS 的，照旧往下画。
+        if self.rizline.is_some() && !res.config.rizline_phi_style {
+            return Ok(());
+        }
+
+        // 「Milthm UI」整套重画：只换游玩 HUD，不碰判定线、按键皮肤与结算。
         if res.config.render_ui_milthm {
             let offset = self.chart.offset + self.info_offset + res.config.offset;
             let range = self.exercise_range.start..self.exercise_range.end;
             let progress = ((res.time - range.start + offset) / (range.end - range.start)).clamp(0., 1.) as f32;
             // 「谱面倒放」：进度条倒着走
             let progress = if res.config.reverse { 1. - progress } else { progress };
-            Self::draw_milthm_ui(ui, &self.chart, &self.judge, res, p, c.a, progress);
+            Self::draw_milthm_ui(
+                ui,
+                &self.chart,
+                &self.judge,
+                res,
+                p,
+                c.a,
+                progress,
+                time,
+                &mut self.milthm_score_anim,
+                &mut self.milthm_combo_anim,
+            );
             return Ok(());
         }
 
@@ -1539,7 +1688,14 @@ impl GameScene {
                         draw_text_aligned(ui, "COMBO", 0., btm + ct.y, (0.5, 0.5), 0.34 * scale_ratio, Color { a: color.a * c.a, ..color });
                         return;
                     }
-                    if (cfg!(feature = "play") && res.config.autoplay()) || validate_combo(&res.config.combo) || res.config.combo.len() > 50 {
+                    // 游玩（`play` 特性）只在真开 AUTOPLAY 时才换字；
+                    // 渲染侧（DPR 不带 `play`）才把「冒充 COMBO」或超长的文本换成 AUTOPLAY。
+                    let autoplay_label = if cfg!(feature = "play") {
+                        res.config.autoplay()
+                    } else {
+                        validate_combo(&res.config.combo) || res.config.combo.len() > 50
+                    };
+                    if autoplay_label {
                         draw_text_aligned(ui, "AUTOPLAY", 0., btm + ct.y, (0.5, 0.5), 0.34 * scale_ratio, Color { a: color.a * c.a, ..color });
                         return;
                     }
@@ -1745,7 +1901,98 @@ impl GameScene {
         }
     }
 
+    /// 暂停界面用哪一套：手动游玩（普通 / 无重开）用 Phira-Pro 那套，
+    /// 其余（AUTOPLAY 预览、练习、偏移校准）继续用右下角控件区 —— 练习的进度条与倍速只在那边才有。
+    fn use_phira_pause_menu(&self) -> bool {
+        !self.res.config.autoplay() && matches!(self.mode, GameMode::Normal | GameMode::NoRetry)
+    }
+
+    /// 游玩模式的暂停界面（照 Phira-Pro）：整屏压一层半透明黑，正中横排三个大图标。
+    /// 没有底板、没有时间轴，也不画帧率这些调试信息。
+    fn phira_pause_menu(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
+        let alpha = self.res.alpha;
+        let no_retry = self.mode == GameMode::NoRetry;
+        let c = semi_white(alpha);
+
+        let screen = ui.screen_rect();
+        ui.fill_rect(screen, Color::new(0., 0., 0., PHIRA_PAUSE_DIM * alpha));
+
+        // 三张图留白差别很大（重试那张左右各多 8px、继续那张竖条很窄），
+        // 按素材包围盒裁出来、统一缩到同一图形高度，再各自居中放到 -0.17 / 0 / 0.17 上。
+        let icons = [
+            (*self.res.icon_back, UI_ICON_SRC_BACK, c),
+            (*self.res.icon_retry, UI_ICON_SRC_RETRY, if no_retry { semi_white(alpha * 0.6) } else { c }),
+            (*self.res.icon_resume, UI_ICON_SRC_RESUME, c),
+        ];
+        for (i, (tex, src, color)) in icons.into_iter().enumerate() {
+            draw_pause_icon_at(tex, PHIRA_PAUSE_ICON_X[i], 0., color, src, PHIRA_PAUSE_ICON_SIZE);
+        }
+
+        if !self.res.config.interactive {
+            return Ok(());
+        }
+        let mut clicked = None;
+        for touch in Judge::get_touches(1.0, self.res.config.render_scale_factor()) {
+            if touch.phase != TouchPhase::Started {
+                continue;
+            }
+            let p = touch.position;
+            for (i, x) in PHIRA_PAUSE_ICON_X.iter().enumerate() {
+                if (p.x - x).abs() <= PHIRA_PAUSE_ICON_HIT && p.y.abs() <= PHIRA_PAUSE_ICON_HIT {
+                    clicked = Some(i as i32 - 1);
+                    break;
+                }
+            }
+        }
+        if no_retry && clicked == Some(0) {
+            clicked = None;
+        }
+        if clicked.is_some_and(|it| it != -1) && (tm.speed - self.res.config.speed as f64).abs() > 1e-3 {
+            reset_music_speed!(self, self.res, tm);
+        }
+        match clicked {
+            Some(-1) => {
+                self.should_exit = true;
+            }
+            Some(0) => {
+                reset!(self, self.res, tm);
+                self.pause_rewind = PauseRewind {
+                    time: Some(tm.now()),
+                    duration: Some(0.1),
+                    dim: false,
+                };
+                self.res.disable_hit_fx = true;
+            }
+            Some(1) => {
+                self.music.play()?;
+                let now = tm.now();
+                tm.speed = self.res.config.speed as _;
+                tm.resume();
+                tm.seek_to(now - 1.);
+                self.music.seek_to(now - 1.)?;
+                self.pause_rewind = PauseRewind {
+                    time: Some(tm.now()),
+                    duration: Some(1.0),
+                    dim: true,
+                };
+                self.res.disable_hit_fx = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn overlay_ui(&mut self, ui: &mut Ui, tm: &mut TimeManager) -> Result<()> {
+        // 暂停界面分两套：手动游玩用 Phira-Pro 的版式，其余（AUTOPLAY 预览 / 练习 / 偏移校准）
+        // 仍走下面那段右下角控件区。抖动暂停要自己显示「摇晃以继续」的提示，不套暂停菜单
+        // （那个字段只在 `play` 特性下存在）。
+        #[cfg(feature = "play")]
+        let shake_paused = self.res.shake_play_paused;
+        #[cfg(not(feature = "play"))]
+        let shake_paused = false;
+        if tm.paused() && !shake_paused && self.use_phira_pause_menu() {
+            return self.phira_pause_menu(ui, tm);
+        }
         let c = semi_white(self.res.alpha);
         let res = &mut self.res;
         for pos in &self.touch_points {
@@ -2017,6 +2264,7 @@ impl GameScene {
                             let q = ((touch.position.x - UI_SPEED_TRACK_X) / UI_SPEED_TRACK_W).clamp(0., 1.);
                             let v = UI_SPEED_MIN + q * (UI_SPEED_MAX - UI_SPEED_MIN);
                             self.res.config.speed = (v / UI_SPEED_STEP).round() * UI_SPEED_STEP;
+                            crate::scene::LAST_PLAY_SPEED.store(self.res.config.speed.to_bits(), std::sync::atomic::Ordering::Relaxed);
                         } else if *ctrl == 0 {
                             tm.seek_to(p as f64);
                             self.music.seek_to(p as f64)?;
@@ -2369,7 +2617,7 @@ impl Scene for GameScene {
                             &self.res.config,
                             self.res.res_pack.endings.clone(),
                             self.upload_fn.as_ref().map(Arc::clone),
-                            self.player.as_ref().map(|it| it.rks),
+                            self.player.as_ref().and_then(|it| it.rks),
                             record_data,
                             record,
                         )?))),
@@ -2695,7 +2943,14 @@ impl Scene for GameScene {
             let top = 1. / screen_aspect();
             draw_rectangle(-1., -top, 2., top * 2., Color::new(c[0], c[1], c[2], res.alpha));
         } else if res.config.render_bg && !crate::core::message_sp::background_hidden(res) {
-            draw_background(*res.background, res.config.render_bg_dim);
+            if res.config.render_ui_milthm {
+                // Milthm 的打歌背景：曲绘在加载时就按 `(宽 + 高) / 20` 糊过一遍（见
+                // `LoadingScene::load_background`），这里只压自己的 `backgroundDim` 0.6 ——
+                // 比 Phigros 那套 0.5 黑 + 谱面 `background_dim` 更暗，且不再叠第二层。
+                draw_background_alpha(*res.background, 0.6 * res.alpha);
+            } else {
+                draw_background(*res.background, res.config.render_bg_dim);
+            }
         }
 
         if res.config.render_bg_dim && res.config.chart_ratio >= 1. {
@@ -2709,7 +2964,8 @@ impl Scene for GameScene {
             draw_rectangle(-1., -h,2., -y_range * 2., dim); // Top
             draw_rectangle(-1., h,2., y_range * 2., dim); // Bottom
             // 「背景暗淡」压的是谱面背景图；纯色背景底下没有图，再压一层就不是用户填的颜色了。
-            if res.config.solid_bg.is_none() {
+            // Milthm UI已按 0.6 压过一次，这里不再叠第二层。
+            if res.config.solid_bg.is_none() && !res.config.render_ui_milthm {
                 draw_rectangle(x_range * 2. - 1., -h, (1. - x_range * 2.) * 2., h * 2., Color::new(0., 0., 0., res.alpha * res.info.background_dim));
             }
         }
@@ -2746,8 +3002,8 @@ impl Scene for GameScene {
                 ..Default::default()
             });
             self.gl.quad_gl.render_pass(chart_onto.map(|it| it.render_pass));
-            // 同上：纯色背景不叠这层压暗（谱面底色由用户填的那个颜色决定）。
-            if res.config.solid_bg.is_none() {
+            // 同上：纯色背景不叠这层压暗（谱面底色由用户填的那个颜色决定）；Milthm 也已压过。
+            if res.config.solid_bg.is_none() && !res.config.render_ui_milthm {
                 draw_rectangle(-1., -h, 2., h * 2., Color::new(0., 0., 0., res.alpha * res.info.background_dim));
             }
         }
@@ -2781,8 +3037,41 @@ impl Scene for GameScene {
         set_camera(&chart_camera);
         self.gl.quad_gl.render_pass(chart_onto.map(|it| it.render_pass));
         res.line_debug_labels.clear();
-        self.chart.render(ui, res);
-
+        // Rizline 谱面的画面整块交给移植来的渲染器（判定线、轨道、演出、镜头缩放都按谱面原样）。
+        // 「Phi 样式」把按键贴图与打击特效换成 DPS 资源包里那套，位置、大小、下落与缩放全不动。
+        if let Some(rizline) = self.rizline.as_ref() {
+            let vp = chart_camera.viewport.unwrap_or((0, 0, ui.viewport.2, ui.viewport.3));
+            let skin = res.config.rizline_phi_style.then_some(&res.res_pack.note_style);
+            // 「Phi 样式」的背景由 Rizline 相机自己重铺一遍：引擎那层背景写在离屏 FBO 上，
+            // 从那台相机看过去是空的。
+            let background = skin.map(|_| crate::rizline::PhiBackground {
+                solid: res.config.solid_bg,
+                texture: res.config.render_bg.then_some(&res.background),
+                dim: res.config.render_bg_dim,
+            });
+            // 打击特效：引擎粒子挂在谱面相机上，Rizline 这里换了自己的相机，坐标对不上，
+            // 所以把资源包里的 `hit_fx` 图集交给 Rizline 的渲染器自己放（图与时长同源）。
+            let hit_fx = skin.map(|_| crate::rizline::PhiHitFx {
+                texture: &res.res_pack.hit_fx,
+                cols: res.res_pack.info.hit_fx.0,
+                rows: res.res_pack.info.hit_fx.1,
+                duration: res.res_pack.info.hit_fx_duration,
+                scale: res.res_pack.info.hit_fx_scale,
+                // 颜色直接问 Phigros 那一侧要，别在这里再写一份配色。
+                color: crate::core::Note::hit_fx_color(&*res, true, &crate::core::NoteKind::Click),
+            });
+            rizline.render(
+                &mut self.gl,
+                res.chart_onto(),
+                vp,
+                res.time,
+                skin,
+                background,
+                hit_fx,
+            );
+        } else {
+            self.chart.render(ui, res);
+        }
         // 打击特效（`emitter`）与坏键标记跟谱面同一层：拖影下必须画进累积缓冲。
         // 若这里回落到默认 framebuffer（拖影没有 `chart_target`，旧写法就会回落到屏幕），
         // 它们画在屏幕上、随后被整块拷屏的累积画面盖掉 —— 拖影下看不到打击特效就是这个原因。
@@ -2791,8 +3080,10 @@ impl Scene for GameScene {
         self.bad_notes.retain(|dummy| dummy.render(res));
         let t = tm.real_time();
         let dt = (t - std::mem::replace(&mut self.last_update_time, t)) as f32;
-        if res.config.particle {
+        if res.config.particle && self.rizline.is_none() {
             res.emitter.draw(dt);
+            // 「Milthm UI」的散射细条与命中圈同一层（拖影下一起进累积缓冲）。
+            res.draw_milthm_scatter(dt);
         }
 
         if !res.no_effect {
@@ -2869,7 +3160,8 @@ impl Scene for GameScene {
             }
         }
 
-        // 暂停时不给画面压一层半透明黑（`PAUSE_BACKGROUND_ALPHA` 已移除）。
+        // 游玩模式的暂停压暗画在 `overlay_ui` 的 `phira_pause_menu` 里（跟着界面一起缩放），
+        // 这里不再整屏压一层：预览模式的暂停界面本来就不压暗。
 
         {
             set_camera(&Camera2D {
@@ -3052,6 +3344,8 @@ impl Scene for GameScene {
     }
 
     fn next_scene(&mut self, tm: &mut TimeManager) -> NextScene {
+        // 没动过速度滑条时也要记下这次用的速度（「记住谱面速度」读这个值）。
+        crate::scene::LAST_PLAY_SPEED.store(self.res.config.speed.to_bits(), std::sync::atomic::Ordering::Relaxed);
         if self.should_exit {
             if tm.paused() {
                 tm.resume();
